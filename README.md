@@ -7,14 +7,14 @@ Production-oriented **API gateway** built with **FastAPI**. It sits in front of 
 ```mermaid
 flowchart LR
   Client([Client]) --> GW[API Gateway]
-  GW --> RL[Rate limit\nToken bucket]
-  RL --> Auth[Auth\nJWT / API key]
-  Auth --> Proxy[HTTP reverse proxy]
+  GW --> RL[Rate limit]
+  RL --> Auth[Auth]
+  Auth --> Proxy[Reverse proxy]
   Proxy --> B1[Backend A]
   Proxy --> B2[Backend B]
   GW -.-> Redis[(Optional Redis)]
   RL -.-> Redis
-  GW --> Prom[Prometheus /metrics]
+  GW --> Prom["/metrics"]
 ```
 
 **Request flow (simplified):**
