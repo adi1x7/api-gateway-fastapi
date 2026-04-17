@@ -1,0 +1,38 @@
+# Prometheus (scrapes the gateway) + Grafana (Prometheus datasource).
+# Usage (with the main stack):
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml up --build
+#
+# With Redis as well:
+#   docker compose -f docker-compose.yml -f docker-compose.redis.yml -f docker-compose.observability.yml up --build
+#
+# URLs: Prometheus http://localhost:9090  |  Grafana http://localhost:3000  (admin / admin — change in production)
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.0.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_HTTP_PORT: "3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  grafana-data:

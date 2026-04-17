@@ -43,6 +43,7 @@ core/          # Settings, routing, token bucket, errors, circuit breaker
 middleware/    # Logging, rate limit, authentication
 routes/        # Proxy handler
 sample_backend/# Demo upstream for Docker / local runs
+observability/ # Prometheus scrape config + Grafana datasource provisioning
 tests/         # Unit + integration tests
 ```
 
@@ -173,7 +174,7 @@ curl -s http://127.0.0.1:8000/metrics
 
 ## Docker
 
-Build and run the gateway with the bundled **sample backend**:
+### Default stack (gateway + sample backend)
 
 ```bash
 docker compose up --build
@@ -184,7 +185,40 @@ docker compose up --build
 
 Compose sets `API_KEYS=docker-demo-key` by default — use that in `X-API-Key` or mint JWTs with the configured `JWT_SECRET`.
 
-To enable **Redis-backed** rate limiting, run Redis (for example `docker run -p 6379:6379 redis:7-alpine`) and set `REDIS_URL=redis://host.docker.internal:6379/0` (or your network alias) before starting the gateway.
+### Redis-backed rate limiting (Compose override)
+
+Use the optional **[`docker-compose.redis.yml`](docker-compose.redis.yml)** file so a **Redis** service is started and the gateway receives `REDIS_URL=redis://redis:6379/0` (distributed token-bucket state across replicas).
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.redis.yml up --build
+```
+
+Redis is exposed on **localhost:6379** for debugging.
+
+You can still point at an external Redis instead by **not** using this file and setting `REDIS_URL` yourself (for example `redis://host.docker.internal:6379/0` when Redis runs on the host).
+
+### Prometheus and Grafana (Compose override)
+
+**[`docker-compose.observability.yml`](docker-compose.observability.yml)** adds **Prometheus** (scrapes the gateway) and **Grafana** (preconfigured **Prometheus** datasource).
+
+- Scrape config: [`observability/prometheus.yml`](observability/prometheus.yml) — job `gateway`, target `gateway:8000`, path `/metrics`.
+- Grafana provisioning: [`observability/grafana/provisioning/datasources/datasources.yml`](observability/grafana/provisioning/datasources/datasources.yml).
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.observability.yml up --build
+```
+
+| Service    | URL                         | Notes                                      |
+|------------|-----------------------------|--------------------------------------------|
+| Prometheus | [http://localhost:9090](http://localhost:9090) | Status → Targets → `gateway` should be **UP** |
+| Grafana    | [http://localhost:3000](http://localhost:3000) | Login **admin** / **admin** (change in prod) |
+| Explore    | Grafana → Explore           | Example query: `gateway_proxy_responses_total` |
+
+Combine **Redis** and **observability** by passing every compose file:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.redis.yml -f docker-compose.observability.yml up --build
+```
 
 ## Testing
 
