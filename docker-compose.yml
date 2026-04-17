@@ -1,0 +1,52 @@
+services:
+  sample-backend:
+    build:
+      context: .
+      dockerfile: sample_backend/Dockerfile
+    ports:
+      - "9000:9000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      sample-backend:
+        condition: service_healthy
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-dev-change-me-use-openssl-rand-hex-32}
+      API_KEYS: ${API_KEYS:-docker-demo-key}
+      DEFAULT_BACKEND_URL: http://sample-backend:9000
+      SERVICE_ROUTES_JSON: "{}"
+      RATE_LIMIT_RPS: "50"
+      RATE_LIMIT_BURST: "100"
+      PUBLIC_PATHS: /health,/metrics,/docs,/redoc,/openapi.json
+      LOG_LEVEL: INFO
+      # Optional: point to a Redis instance for distributed rate limits (see README)
+      REDIS_URL: ${REDIS_URL:-}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
