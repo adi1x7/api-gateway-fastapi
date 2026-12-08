@@ -1,23 +1,5 @@
-# Optional Redis for distributed rate limiting.
-# Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.redis.yml up --build
-#
-# This merges Redis into the stack and points the gateway at redis://redis:6379/0
-
+# Backward-compatible override; Redis is now required and in the base stack.
 services:
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
   gateway:
-    depends_on:
-      redis:
-        condition: service_healthy
     environment:
       REDIS_URL: redis://redis:6379/0

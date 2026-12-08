@@ -1,52 +1,128 @@
 services:
-  sample-backend:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gateway}
+      POSTGRES_DB: gateway
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d gateway"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  billing-java:
     build:
       context: .
-      dockerfile: sample_backend/Dockerfile
-    ports:
-      - "9000:9000"
+      dockerfile: services/billing-java/Dockerfile
+    environment:
+      BILLING_HOST: 0.0.0.0
+      BILLING_PORT: "8080"
+      BILLING_DB_URL: jdbc:postgresql://postgres:5432/gateway
+      BILLING_DB_USER: gateway
+      BILLING_DB_PASSWORD: ${POSTGRES_PASSWORD:-gateway}
+    expose:
+      - "8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')",
-        ]
+      test: ["CMD", "java", "-cp", "/app/billing.jar:/app/lib/*", "com.apigateway.billing.HealthCheck"]
       interval: 10s
       timeout: 5s
-      retries: 3
-      start_period: 5s
+      start_period: 20s
+      retries: 5
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+
+  catalog-python:
+    build:
+      context: .
+      dockerfile: services/catalog-python/Dockerfile
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    restart: unless-stopped
+    init: true
 
   gateway:
     build:
       context: .
       dockerfile: Dockerfile
     depends_on:
-      sample-backend:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      billing-java:
+        condition: service_healthy
+      catalog-python:
         condition: service_healthy
     environment:
-      JWT_SECRET: ${JWT_SECRET:-dev-change-me-use-openssl-rand-hex-32}
-      API_KEYS: ${API_KEYS:-docker-demo-key}
-      DEFAULT_BACKEND_URL: http://sample-backend:9000
-      SERVICE_ROUTES_JSON: "{}"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env to a random value of at least 32 characters}
+      DATABASE_URL: postgresql+asyncpg://gateway@postgres:5432/gateway
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-gateway}
+      REDIS_URL: redis://redis:6379/0
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      ENABLE_LEGACY_PROXY: "false"
       RATE_LIMIT_RPS: "50"
       RATE_LIMIT_BURST: "100"
-      PUBLIC_PATHS: /health,/metrics,/docs,/redoc,/openapi.json
+      PUBLIC_PATHS: /health,/ready,/metrics,/docs,/redoc,/openapi.json
       LOG_LEVEL: INFO
-      # Optional: point to a Redis instance for distributed rate limits (see README)
-      REDIS_URL: ${REDIS_URL:-}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${GATEWAY_PORT:-8000}:8000"
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
-        ]
-      interval: 15s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 10s
       timeout: 5s
-      retries: 3
-      start_period: 10s
+      start_period: 20s
+      retries: 5
+    restart: unless-stopped
+    init: true
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:

@@ -29,7 +29,15 @@ wheels/
 # Environment & secrets
 .env
 .env.local
+.env.*
+!.env.example
 *.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.codex/
+.agents/
 
 # IDE
 .idea/
@@ -40,6 +48,9 @@ wheels/
 # Testing & coverage
 .pytest_cache/
 .coverage
+.coverage.*
+coverage/
+coverage.xml
 htmlcov/
 .tox/
 .mypy_cache/
@@ -51,3 +62,13 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Java/Maven build outputs
+target/
+*.class
+
+# Frontend dependencies and build artifacts
+node_modules/
+*.tsbuildinfo
+playwright-report/
+test-results/

@@ -2,10 +2,7 @@
 # Usage (with the main stack):
 #   docker compose -f docker-compose.yml -f docker-compose.observability.yml up --build
 #
-# With Redis as well:
-#   docker compose -f docker-compose.yml -f docker-compose.redis.yml -f docker-compose.observability.yml up --build
-#
-# URLs: Prometheus http://localhost:9090  |  Grafana http://localhost:3000  (admin / admin — change in production)
+# URLs: Prometheus http://localhost:9090  |  Grafana http://localhost:3001  (admin / admin - change in production)
 
 services:
   prometheus:
@@ -13,11 +10,10 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --web.enable-lifecycle
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
 
   grafana:
     image: grafana/grafana:11.0.0
@@ -30,7 +26,7 @@ services:
       - grafana-data:/var/lib/grafana
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
     depends_on:
       - prometheus
 

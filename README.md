@@ -1,241 +1,261 @@
-# REST API Gateway
+# Multi-Service API Gateway & Developer Portal
 
-Production-oriented **API gateway** built with **FastAPI**. It sits in front of backend services as a **reverse proxy**, adding **JWT and API-key authentication**, **token-bucket rate limiting** (per client IP, with optional **Redis** for multi-instance deployments), **structured access logging**, **Prometheus metrics**, a small **circuit breaker** for upstream failures, and **consistent JSON error responses**.
+## The problem
 
-## Architecture
+An application rarely depends on just one service. It might use a Java service
+for billing and a Python service for its product catalog. Each service has its
+own address, data format and failure behavior. As more clients use them, someone
+also needs to manage access, control traffic and understand how the APIs are used.
+
+Putting that work into every client or repeating it in every service makes the
+system harder to maintain. A simple retry can create two billing entries, an
+internal field can appear in a public response, and a slow service can keep
+receiving requests even when it cannot handle them.
+
+This project puts a gateway in front of those services and gives developers a
+dashboard to manage their access. It brings together API management, service
+integration and a developer portal in one runnable application.
+
+## What the project aims to do
+
+- Give clients one entry point for services built with different technologies.
+- Let developers register, create API keys and see their usage.
+- Enforce per-minute limits and monthly quotas for each API key.
+- Adapt request and response formats without changing the downstream services.
+- Handle repeated requests and upstream failures in a predictable way.
+- Let administrators change routes, caching and transformation rules through a UI.
+- Make the complete system easy to run locally with Docker Compose.
+
+## How it works
+
+There are two ways to interact with the platform. Developers sign in to the React
+dashboard to manage keys and view usage. Applications use those keys to call the
+gateway's `/v1` endpoints. Portal sessions use JWTs; API calls use `X-API-Key`.
+
+For a managed API request, the gateway finds the configured route, validates the
+key and checks its Redis-backed usage limits. It can replay an idempotent response
+or serve a cached GET. When it forwards a request, it applies the configured
+transformations and checks whether the upstream circuit is open. Responses are
+masked where required, and request metadata is recorded for analytics.
+
+The two included services make these behaviors easy to see:
+
+| Example | What the gateway does |
+| --- | --- |
+| Send `user_id` and `amount_inr` to `/v1/billing/charge` | Renames them to the Java service's `userId` and `amountInr` |
+| Repeat the same charge with the same `Idempotency-Key` | Replays the saved response while the idempotency record remains valid |
+| Request `/v1/catalog/items` | Removes `internal_cost_code` and `supplier_secret` from the response |
+| Repeat a catalog GET | Serves the cached response when available and reports `X-Cache: HIT` |
+| Exceed a key's limit | Returns `429` with rate-limit and retry information |
+| An upstream repeatedly fails | Opens its circuit temporarily and fails new upstream attempts quickly |
 
 ```mermaid
-flowchart LR
-  Client([Client]) --> GW[API Gateway]
-  GW --> RL[Rate limit]
-  RL --> Auth[Auth]
-  Auth --> Proxy[Reverse proxy]
-  Proxy --> B1[Backend A]
-  Proxy --> B2[Backend B]
-  GW -.-> Redis[(Optional Redis)]
-  RL -.-> Redis
-  GW --> Prom["/metrics"]
+flowchart TD
+    Browser[Developer or admin browser] --> UI[React dashboard / Nginx]
+    UI --> Gateway[FastAPI gateway]
+    Client[Application using an API key] --> Gateway
+    Gateway --> Postgres[(PostgreSQL)]
+    Gateway --> Redis[(Redis)]
+    Gateway --> Billing[Java billing service]
+    Gateway --> Catalog[Python catalog service]
+    Billing --> Postgres
 ```
 
-**Request flow (simplified):**
+PostgreSQL holds the durable records. Redis holds short-lived state used to admit,
+cache and coordinate requests. Billing and catalog are internal services in the
+default Compose setup; clients reach them through the gateway.
 
-1. **Request context** — Assign (or accept) `X-Request-ID`, emit structured JSON access logs.
-2. **Rate limiting** — Per-IP token bucket (in-process or Redis-backed).
-3. **Authentication** — Public paths bypass auth; otherwise require `Authorization: Bearer <JWT>` or `X-API-Key` when API keys are configured.
-4. **Proxy** — Longest-prefix route match, forward method, path, query string, headers, and body to the upstream; stream responses when appropriate.
+## Tools and technologies
 
-## Features
+| Technology | Role in this project |
+| --- | --- |
+| Python + FastAPI | Gateway, developer/admin endpoints, analytics and the catalog service |
+| Pydantic | Request validation, response schemas and environment configuration |
+| SQLAlchemy 2 + asyncpg | Asynchronous access to PostgreSQL from the gateway |
+| PostgreSQL | Developers, plans, API-key hashes, routes, request logs and billing ledger |
+| Redis + Lua | Atomic rate/quota checks, metadata and GET caches, idempotency records and circuit-breaker state |
+| HTTPX | Asynchronous forwarding from the gateway to downstream services |
+| JWT, Argon2 and SHA-256 | Portal authentication, password hashing and API-key hashing respectively |
+| Java 17 + JDK HttpServer | Framework-free billing HTTP service |
+| JDBC + HikariCP | Billing transactions and pooled PostgreSQL connections |
+| Jackson + Maven | Java JSON handling, dependency management, build and test execution |
+| React + TypeScript | Developer and administrator dashboard |
+| Vite + Nginx | Frontend development/build tooling and containerized static hosting with API proxying |
+| Docker + Docker Compose | Builds and runs all six services with healthchecks and persistent data volumes |
+| pytest, JUnit 5, Vitest + Testing Library | Python integration tests, Java tests and React interaction tests |
+| Ruff, ESLint + Prettier | Consistent formatting, import checks and Python/TypeScript linting |
+| GitHub Actions | Automated test, build and container smoke-check workflow |
+| Prometheus + Grafana (optional) | Gateway metrics collection and operational monitoring |
 
-| Area | Details |
-|------|---------|
-| **Auth** | HS256 JWT (`python-jose`) with optional audience/issuer; API keys via `X-API-Key` |
-| **Rate limit** | Token bucket per IP (or `X-Forwarded-For` first hop); `RATE_LIMIT_RPS`, `RATE_LIMIT_BURST`, optional `RATE_LIMIT_PER_MINUTE` |
-| **Routing** | `SERVICE_ROUTES_JSON` prefix map + `DEFAULT_BACKEND_URL`; matched prefix stripped before forwarding |
-| **Resilience** | Configurable upstream timeout; simple circuit breaker after repeated failures |
-| **Observability** | JSON logs, `X-Request-ID`, Prometheus at `/metrics` |
-| **Errors** | Uniform JSON: `{"error": {"code", "message", "request_id"?}}` |
+## What you can do in the dashboard
 
-## Project layout
+**Developers** can register and sign in, create FREE or PRO keys, copy a new key
+once, revoke unused keys, and view monthly requests, average latency, error rate
+and remaining quota.
 
-```text
-app/ # FastAPI app factory and lifespan
-core/          # Settings, routing, token bucket, errors, circuit breaker
-middleware/    # Logging, rate limit, authentication
-routes/        # Proxy handler
-sample_backend/# Demo upstream for Docker / local runs
-observability/ # Prometheus scrape config + Grafana datasource provisioning
-tests/         # Unit + integration tests
+**Administrators** have an additional route-management screen. They can connect
+an upstream, enable or disable a route, set its GET cache lifetime, rename request
+fields and choose fields to hide from responses. The backend verifies the user's
+role for every admin operation.
+
+The overview shows the signed-in account's actual current-month data. Route
+enablement is a configuration setting, not a live upstream health indicator.
+
+## Quick start
+
+### 1. Clone the repository
+
+Install [Git](https://git-scm.com/downloads) and
+[Docker with Docker Compose](https://docs.docker.com/get-started/get-docker/).
+On Windows and macOS, start Docker Desktop; use Linux containers on Windows.
+Docker builds the application dependencies, so local Python, Node.js, Maven and
+Java installations are not required for this setup.
+
+```sh
+git clone https://github.com/adi1x7/api-gateway-fastapi.git
+cd api-gateway-fastapi
 ```
 
-## Prerequisites
+### 2. Create your local configuration
 
-- Python **3.11+** (tested on 3.12 / 3.13)
-- `pip` and `venv`
+Copy the example once, using the command for your terminal:
 
-## Local setup (virtual environment)
+| Terminal | Command |
+| --- | --- |
+| Windows CMD | `if not exist .env copy .env.example .env` |
+| PowerShell | `if (!(Test-Path .env)) { Copy-Item .env.example .env }` |
+| macOS / Linux | `test -f .env || cp .env.example .env` |
 
-From the repository root:
+Generate a random JWT secret using Docker:
 
-```bash
-python -m venv .venv
+```sh
+docker run --rm python:3.12-alpine python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-**Windows (PowerShell):**
+Open `.env` in a text editor and paste the generated value after `JWT_SECRET=`.
+Keep it for subsequent runs. The remaining defaults are suitable for a local
+demo. `.env` is ignored by Git; `.env.example` is the shareable template.
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+### 3. Build, start and seed
+
+These commands work in CMD, PowerShell and macOS/Linux terminals:
+
+```sh
+docker compose config --quiet
+docker compose up -d --build --wait --wait-timeout 180
+docker compose ps
+docker compose exec -T gateway python scripts/seed_demo.py --verify
 ```
 
-**Linux / macOS:**
+The first build downloads dependencies and may take several minutes. Once all six
+services are healthy, the seed command creates demo accounts, plans and routes,
+then prints a new API key and verifies the billing/catalog workflow. Save the
+generated passwords and key privately: they are shown only when created.
 
-```bash
-source .venv/bin/activate
-pip install -r requirements.txt
+| Open | Address |
+| --- | --- |
+| Dashboard | [http://127.0.0.1:3000](http://127.0.0.1:3000) |
+| Interactive API documentation | [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) |
+| Gateway readiness | [http://127.0.0.1:8000/ready](http://127.0.0.1:8000/ready) |
+
+Sign in with the printed credentials for `demo-developer@example.com` or
+`demo-admin@example.com`. You can also register a new developer in the dashboard.
+The admin account exposes the route-management screen.
+
+Re-running the seed preserves existing passwords and keys, updates the two demo
+routes, and issues another PRO key. It does not recover forgotten passwords.
+The verification creates a demo invoice and leaves it available for inspection.
+
+### 4. Try an API call
+
+Replace `YOUR_API_KEY` with the key you saved. On Windows, use `curl.exe` in place
+of `curl` to avoid PowerShell's older alias:
+
+```sh
+curl -i "http://127.0.0.1:8000/v1/catalog/items" -H "X-API-Key: YOUR_API_KEY"
 ```
 
-Copy environment template and adjust secrets:
+Run it twice. The JSON should omit the catalog's internal fields, and the second
+response should report `X-Cache: HIT`. Refresh the dashboard to see the key's usage.
 
-```bash
-cp .env.example .env
+For a charge, save this as a temporary `charge.json` file:
+
+```json
+{"user_id": 7, "amount_inr": 500}
 ```
 
-Run the **sample backend** (optional, separate terminal):
-
-```bash
-pip install -r sample_backend/requirements.txt
-cd sample_backend
-uvicorn main:app --host 127.0.0.1 --port 9000
+```sh
+curl -i "http://127.0.0.1:8000/v1/billing/charge" -H "X-API-Key: YOUR_API_KEY" -H "Idempotency-Key: example-charge-1" -H "Content-Type: application/json" --data-binary @charge.json
 ```
 
-Start the **gateway**:
+Repeat the command with the same key and body to see the same transaction replayed.
+Use a different idempotency key for a separate charge. Delete the temporary JSON
+file when finished; the billing service records demo entries, not real payments.
 
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+### Stop or restart
+
+```sh
+docker compose stop
+docker compose start
 ```
 
-Open interactive docs at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) (listed as a public path by default).
+Named volumes preserve PostgreSQL and Redis data. `docker compose down` also keeps
+those volumes; adding `-v` deletes them. If a port is occupied, change
+`FRONTEND_PORT`, `GATEWAY_PORT`, `POSTGRES_PORT` or `REDIS_PORT` in `.env` and run
+`docker compose up -d` again. Keep the existing database password when reusing a
+PostgreSQL volume: changing `.env` does not reset that database's password.
 
-## Configuration
+## Development and testing
 
-All settings are driven by environment variables (see [`.env.example`](.env.example)). Important variables:
+The repository includes Python tests for gateway behavior, Java tests for billing,
+and React interaction tests. Some tests use real PostgreSQL, Redis and downstream
+services; the frontend unit tests use mocked API responses.
 
-| Variable | Purpose |
-|----------|---------|
-| `JWT_SECRET` | Symmetric key for HS256 JWT validation |
-| `API_KEYS` | Comma-separated keys allowed via `X-API-Key` |
-| `PUBLIC_PATHS` | Comma-separated paths that skip auth and rate limiting |
-| `DEFAULT_BACKEND_URL` | Fallback upstream base URL |
-| `SERVICE_ROUTES_JSON` | JSON object: path prefix → upstream URL |
-| `RATE_LIMIT_RPS` / `RATE_LIMIT_BURST` | Token bucket refill rate and burst capacity |
-| `REDIS_URL` | If set, rate limits use a Redis-backed token bucket |
-| `PROXY_TIMEOUT_SECONDS` | Upstream HTTP timeout |
+- [Development guide](docs/development.md): local environments, test commands, CI
+  coverage and a browser acceptance checklist.
+- [Design notes](docs/architecture.md): authentication boundaries, transactions,
+  Redis coordination and the frontend structure.
+- [Gateway reference](docs/reference.md): API examples, configuration, cache and
+  quota semantics, seed behavior and troubleshooting.
+- [Billing service](services/billing-java/README.md) and
+  [catalog service](services/catalog-python/README.md): individual API contracts.
+- [Contributing](CONTRIBUTING.md): how to prepare and check a change.
 
-### Dynamic service routing
+## Repository layout
 
-`SERVICE_ROUTES_JSON` is a JSON object whose keys are **path prefixes** (longest match wins). The gateway forwards to `upstream_base + strip_prefix(original_path, matched_prefix)`.
+| Path | Contents |
+| --- | --- |
+| `gateway/app/` | Control plane, models, schemas, proxy and middleware |
+| `gateway/tests/` | Gateway unit and integration tests |
+| `frontend/` | React dashboard, tests, Vite configuration and Nginx image |
+| `services/billing-java/` | Java billing service, ledger schema and JUnit tests |
+| `services/catalog-python/` | Python catalog service and tests |
+| `scripts/` | Demo seed and live-stack smoke verification |
+| `docs/` | Development and operating guides |
+| `.github/` | CI workflow and its test-only Compose override |
+| `observability/` | Optional Prometheus/Grafana configuration |
+| `docker-compose.yml` | Six-service local stack |
 
-Example:
+The default stack uses the managed gateway under `gateway/`. The `app/` entry
+point and `sample_backend/` support the optional legacy proxy, which is disabled
+by default.
 
-```env
-SERVICE_ROUTES_JSON={"/api/users":"http://users:8080","/api/orders":"http://orders:8080"}
-DEFAULT_BACKEND_URL=http://127.0.0.1:9000
-```
+## Current scope and next steps
 
-A request to `/api/users/42` is proxied to `http://users:8080/42`.
+This is a development and portfolio project demonstrating API-management patterns.
+FREE and PRO are demo quota plans; there is no checkout, paid entitlement system
+or marketplace for third-party API publishers.
 
-## Authentication
+Before a public production deployment, the main remaining work includes versioned
+database migrations, stronger tenant isolation in billing, production session and
+secret management, and load/security testing. The dashboard currently stores its
+portal JWT in tab-scoped session storage; JavaScript on the page can read it.
 
-**JWT:** Send `Authorization: Bearer <token>` signed with `JWT_SECRET` using `HS256`. Optional `JWT_AUDIENCE` / `JWT_ISSUER` enable standard claim checks.
-
-**API keys:** When `API_KEYS` is non-empty, any listed key may be sent as `X-API-Key: <secret>` instead of a JWT.
-
-Paths in `PUBLIC_PATHS` (and their subpaths, for entries like `/health`) skip authentication entirely.
-
-## Rate limiting
-
-The gateway uses a **token bucket** per client identity:
-
-- **Identity** — First IP in `X-Forwarded-For` when present, otherwise the direct client IP.
-- **Parameters** — `RATE_LIMIT_RPS` controls refill speed; `RATE_LIMIT_BURST` caps the maximum burst. If `RATE_LIMIT_PER_MINUTE` is set, the implementation raises the effective RPS floor to `per_minute / 60` so a minute-level budget can be expressed.
-- **Distributed mode** — With `REDIS_URL`, token state is stored in Redis (Lua-backed atomic refill), so multiple gateway replicas share one limiter.
-
-On exceed, the gateway returns **429** with JSON `error.code = rate_limit_exceeded` and a `Retry-After: 1` header.
-
-## API usage examples
-
-**Health (no auth):**
-
-```bash
-curl -s http://127.0.0.1:8000/health
-```
-
-**Proxied request with JWT:**
-
-```bash
-# Example only — issue a real token with your IdP or a small script using the same JWT_SECRET
-export TOKEN="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/v1/items/1
-```
-
-**Proxied request with API key:**
-
-```bash
-curl -s -H "X-API-Key: dev-service-key-1" http://127.0.0.1:8000/api/v1/items/1
-```
-
-**Prometheus metrics:**
-
-```bash
-curl -s http://127.0.0.1:8000/metrics
-```
-
-(Set `ENABLE_PROMETHEUS=false` to disable the endpoint.)
-
-## Docker
-
-### Default stack (gateway + sample backend)
-
-```bash
-docker compose up --build
-```
-
-- Gateway: [http://localhost:8000](http://localhost:8000)
-- Sample upstream: [http://localhost:9000](http://localhost:9000)
-
-Compose sets `API_KEYS=docker-demo-key` by default — use that in `X-API-Key` or mint JWTs with the configured `JWT_SECRET`.
-
-### Redis-backed rate limiting (Compose override)
-
-Use the optional **[`docker-compose.redis.yml`](docker-compose.redis.yml)** file so a **Redis** service is started and the gateway receives `REDIS_URL=redis://redis:6379/0` (distributed token-bucket state across replicas).
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.redis.yml up --build
-```
-
-Redis is exposed on **localhost:6379** for debugging.
-
-You can still point at an external Redis instead by **not** using this file and setting `REDIS_URL` yourself (for example `redis://host.docker.internal:6379/0` when Redis runs on the host).
-
-### Prometheus and Grafana (Compose override)
-
-**[`docker-compose.observability.yml`](docker-compose.observability.yml)** adds **Prometheus** (scrapes the gateway) and **Grafana** (preconfigured **Prometheus** datasource).
-
-- Scrape config: [`observability/prometheus.yml`](observability/prometheus.yml) — job `gateway`, target `gateway:8000`, path `/metrics`.
-- Grafana provisioning: [`observability/grafana/provisioning/datasources/datasources.yml`](observability/grafana/provisioning/datasources/datasources.yml).
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.observability.yml up --build
-```
-
-| Service    | URL                         | Notes                                      |
-|------------|-----------------------------|--------------------------------------------|
-| Prometheus | [http://localhost:9090](http://localhost:9090) | Status → Targets → `gateway` should be **UP** |
-| Grafana    | [http://localhost:3000](http://localhost:3000) | Login **admin** / **admin** (change in prod) |
-| Explore    | Grafana → Explore           | Example query: `gateway_proxy_responses_total` |
-
-Combine **Redis** and **observability** by passing every compose file:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.redis.yml -f docker-compose.observability.yml up --build
-```
-
-## Testing
-
-With the virtual environment active:
-
-```bash
-pytest -v
-```
-
-Tests cover JWT/API-key authentication, token-bucket behavior, routing helpers, and an end-to-end ASGI stack with a mocked upstream transport.
-
-## Security notes
-
-- Rotate `JWT_SECRET` and API keys for every environment; never commit real `.env` files.
-- Terminate TLS **in front of** the gateway (load balancer / ingress) in production.
-- Treat `PUBLIC_PATHS` as a security surface — keep it minimal in production (often `/health` and `/metrics` only, behind network policy).
+Idempotency depends on Redis retention and its 24-hour expiry. It does not provide
+a durable exactly-once billing guarantee. Request logging is best effort, and the
+proxy buffers bounded bodies rather than supporting streaming or WebSockets.
+See the [reference](docs/reference.md#proxy-behavior-and-boundaries) for details.
 
 ## License
 
-MIT — see [LICENSE](LICENSE) if present, or add one for your distribution.
+Released under the [MIT License](LICENSE).

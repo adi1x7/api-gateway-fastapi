@@ -1,0 +1,8 @@
+# Only for CI integration tests. Default Compose keeps both services internal.
+services:
+  billing-java:
+    ports:
+      - "127.0.0.1:8081:8080"
+  catalog-python:
+    ports:
+      - "127.0.0.1:8001:8000"

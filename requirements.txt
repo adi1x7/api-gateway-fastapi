@@ -1,15 +1,8 @@
-# API Gateway runtime
-fastapi>=0.115.0,<0.116.0
-uvicorn[standard]>=0.32.0,<0.33.0
-httpx>=0.27.0,<0.29.0
-python-jose[cryptography]>=3.3.0,<3.4.0
-pydantic-settings>=2.6.0,<2.8.0
-python-multipart>=0.0.12,<0.1.0
+-r gateway/requirements.txt
 
-# Optional: distributed rate limiting & metrics
-redis>=5.2.0,<6.0.0
-prometheus-client>=0.21.0,<0.23.0
-
-# Development & testing
+# Development & testing; not installed in runtime containers.
 pytest>=8.3.0,<9.0.0
 pytest-asyncio>=0.24.0,<0.26.0
+aiosqlite>=0.20.0,<1.0.0
+fakeredis[lua]>=2.26.0,<3.0.0
+ruff==0.17.6
