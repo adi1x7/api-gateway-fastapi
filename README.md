@@ -1,5 +1,21 @@
 # Multi-Service API Gateway & Developer Portal
 
+A full-stack API management platform that gives teams one secure entry point for
+services written in different languages, plus a developer portal for managing
+access, usage and routing.
+
+## Product tour
+
+| Developer overview | API key management |
+| --- | --- |
+| ![Developer dashboard showing request volume, latency, error rate and monthly quota usage](docs/images/dashboard-overview.png) | ![API key management showing plans, key status and monthly usage](docs/images/dashboard-api-keys.png) |
+| Monitor traffic, latency, errors, active keys and quota consumption from one workspace. | Create and revoke credentials while exposing only safe key prefixes after creation. |
+
+| Admin route management | Request transformation |
+| --- | --- |
+| ![Administrator route management for the Java billing and Python catalog services](docs/images/admin-routes.png) | ![Billing route editor mapping snake case request fields to camel case](docs/images/admin-route-editor.png) |
+| Configure upstreams, route availability, GET caching and transformation rules at runtime. | Adapt `user_id` to `userId` and `amount_inr` to `amountInr` without changing either client or service. |
+
 ## The problem
 
 An application rarely depends on just one service. It might use a Java service
